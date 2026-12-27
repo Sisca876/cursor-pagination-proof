@@ -1,0 +1,9 @@
+ok - keyset walk covers all rows exactly once under timestamp ties
+ok - keyset page 2 is stable when a newer row is inserted
+ok - offset repeats a row after insert (negative control)
+ok - cursor at last row yields empty final page
+ok - tampered / garbage cursors are rejected, not silently restarted
+ok - limit is bounded (no unbounded page size)
+ok - hasMore/nextCursor agree on a partial last page
+
+PASS 7/7 cursor pagination scenarios
