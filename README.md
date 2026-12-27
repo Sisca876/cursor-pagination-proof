@@ -2,9 +2,10 @@
 
 Keyset (cursor) pagination reference with tests: stable pages under
 concurrent inserts, composite `(created_at, id)` ordering that survives
-timestamp ties, validated opaque cursors, bounded page size — and the naive
-OFFSET version kept as a negative control that reproduces the duplicate-row
-bug.
+timestamp ties, validated opaque cursors bound to their filter scope, bounded page size —
+and two negative controls kept in the suite: the naive OFFSET version that
+reproduces the duplicate-row bug, and a mismatched tie-breaker direction
+that breaks the walk. Article ~1,500 words; 10/10 tests.
 
 - Article: [SAMPLE-ARTICLE.md](SAMPLE-ARTICLE.md)
 - Code: [pagination.js](pagination.js) · Tests: [test.js](test.js)

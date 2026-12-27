@@ -73,7 +73,85 @@ repeats), test stability under insert and delete between pages, test the
 cursor at the very last row (empty page, no next cursor), and test hostile
 input: tampered tokens, wrong types, oversized strings, out-of-range limits.
 Keep the broken offset version in the suite as a negative control so a
-future refactor cannot quietly reintroduce it.
+future refactor cannot quietly reintroduce it. This repository's suite
+runs ten scenarios: the exact-once tied walk, insert stability, the offset
+negative control, last-row cursor, hostile tokens, bounded limit,
+hasMore agreement, cursor-row deletion, filter-scope binding, and the
+direction-mismatch negative control.
+
+## Production details that decide whether this works
+
+**The index is the feature.** The predicate only stays fast if a composite
+index matches the full sort order, direction included:
+`CREATE INDEX ... ON items (created_at DESC, id DESC)`. An index on
+`created_at` alone forces the engine to sort tied rows on every page; an
+index with the tie-breaker in the opposite direction cannot serve the
+predicate as a single seek. Verify with `EXPLAIN` (or your engine's plan
+output) on production-like volume: you want an index seek/range scan with
+no separate sort step, and a row estimate close to the page size, not to
+the table size. If the plan shows a scan plus sort, the cursor is correct
+but the latency promise is not — fix the index before blaming the pattern.
+
+**Sort keys must not be NULL.** `NULL` has no position in the order: engines
+disagree on whether nulls sort first or last, and comparisons like
+`(created_at, id) < (?, ?)` evaluate to unknown, not true, for null
+timestamps — those rows silently disappear from every page after the first.
+Make the sort column `NOT NULL` (default it at insert), or paginate on a
+coalesced expression and index that exact expression. Do not paper over it
+in application code; the predicate and the index must describe the same
+total order.
+
+**Bind the cursor to the query.** A cursor is only meaningful for the filter
+set and sort that minted it. Reused under a different filter it does not
+error — it returns a plausible-looking wrong page, the worst kind of bug.
+The reference implementation binds a scope fingerprint (filter + sort) into
+the token and rejects mismatches with the same `INVALID_CURSOR` error as
+garbage input; the test suite asserts both the exact filtered walk and the
+rejection. Version the token format too (`v1.` prefix or a version field),
+so a future sort change invalidates old cursors loudly instead of
+misreading them.
+
+**The cursor names a position, not a row.** Because the predicate compares
+values, deleting the exact row a cursor points at between pages changes
+nothing: the next page still starts strictly after that position. The suite
+asserts this explicitly, because the intuitive implementation — look up the
+cursor row, then take what follows — breaks precisely here. The same
+property covers updates: if a row's `created_at` is edited mid-walk it can
+move across the cursor boundary and repeat or vanish; if your domain allows
+sort-key mutation, paginate on an immutable key (insertion sequence, id) or
+accept and document the anomaly.
+
+**Direction mismatch is a silent killer.** If the `ORDER BY` says
+`id ASC` while the predicate assumes `id DESC` for ties, tied rows are
+skipped or the walk cycles without terminating. The suite keeps this as a
+second negative control with a bounded walk: the failure is demonstrated,
+not just described. Review rule: sort clause, predicate, and index are one
+decision — change them together or not at all.
+
+## When OFFSET is actually fine
+
+Keyset is not a religion. Offset pagination is acceptable when the list is
+small and bounded (admin tables, settings screens), when users genuinely
+need numbered pages or random access, when the data barely changes between
+requests, or when deep pages are rare enough that scanning discarded rows
+costs nothing measurable. It is the wrong tool for infinite scroll over a
+growing, concurrently written table — exactly where the duplicate bug
+report comes from. Hybrid designs exist (keyset for the feed, offset for
+the admin grid over the same table); choosing per surface is engineering,
+not inconsistency.
+
+## Opaque is not signed
+
+Base64url encoding makes a cursor opaque to casual readers; it does not
+make it tamper-proof. A client can decode it, edit the position, and jump
+around the list. That is harmless when every page query still applies the
+caller's authorization and filters — the cursor grants no access by itself.
+Sign the token (HMAC, as in webhook verification) only when position itself
+is sensitive: paid-tier ordering, anti-scraping rate limits tied to walk
+depth, or cursors that embed tenant identifiers. Signing without that
+reason adds key management for no security gain; not signing when position
+is sensitive is an information leak. Decide explicitly, and write the
+decision in the API contract.
 
 ## Scope of this reference
 

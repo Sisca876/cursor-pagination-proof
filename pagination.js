@@ -6,12 +6,16 @@
 //   ORDER BY created_at DESC, id DESC LIMIT :n
 // backed by a composite index on (created_at DESC, id DESC).
 
-function encodeCursor(row) {
-  return Buffer.from(JSON.stringify({ t: row.createdAt, i: row.id }), 'utf8')
-    .toString('base64url');
+// A cursor may be bound to a query scope (filter + sort fingerprint).
+// Reusing it under a different filter/sort is rejected instead of
+// silently returning nonsense pages.
+function encodeCursor(row, scope = null) {
+  const payload = { t: row.createdAt, i: row.id };
+  if (scope !== null) payload.s = scope;
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
 }
 
-function decodeCursor(cursor) {
+function decodeCursor(cursor, scope = null) {
   if (typeof cursor !== 'string' || cursor.length === 0 || cursor.length > 512) {
     throw Object.assign(new Error('invalid cursor'), { code: 'INVALID_CURSOR' });
   }
@@ -24,19 +28,22 @@ function decodeCursor(cursor) {
   if (!Number.isFinite(parsed.t) || !Number.isInteger(parsed.i)) {
     throw Object.assign(new Error('invalid cursor'), { code: 'INVALID_CURSOR' });
   }
+  if ((parsed.s ?? null) !== scope) {
+    throw Object.assign(new Error('cursor scope mismatch'), { code: 'INVALID_CURSOR' });
+  }
   return parsed;
 }
 
 // rows: array kept sorted by (createdAt DESC, id DESC) — the composite order.
 // The id tie-breaker is what makes the cursor unambiguous when many rows
 // share one timestamp; a timestamp-only cursor skips or repeats rows.
-function pageKeyset(rows, { cursor = null, limit = 20 } = {}) {
+function pageKeyset(rows, { cursor = null, limit = 20, scope = null } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     throw Object.assign(new Error('limit must be 1..100'), { code: 'INVALID_LIMIT' });
   }
   let start = 0;
   if (cursor !== null) {
-    const { t, i } = decodeCursor(cursor);
+    const { t, i } = decodeCursor(cursor, scope);
     start = rows.findIndex(r => r.createdAt < t || (r.createdAt === t && r.id < i));
     if (start === -1) start = rows.length;
   }
@@ -44,7 +51,7 @@ function pageKeyset(rows, { cursor = null, limit = 20 } = {}) {
   const hasMore = start + limit < rows.length;
   return {
     items,
-    nextCursor: hasMore && items.length ? encodeCursor(items[items.length - 1]) : null,
+    nextCursor: hasMore && items.length ? encodeCursor(items[items.length - 1], scope) : null,
     hasMore,
   };
 }

@@ -73,4 +73,56 @@ check('hasMore/nextCursor agree on a partial last page', () => {
   assert.strictEqual(p2.nextCursor, null);
 });
 
-console.log(`\nPASS ${passed}/7 cursor pagination scenarios`);
+
+// The cursor names a position, not a row: deleting the cursor row itself
+// between pages must not skip or repeat the following row.
+check('deleting the cursor row between pages skips nothing', () => {
+  const p1 = pageKeyset(rows, { limit: 10 });
+  const cursorRowId = p1.items[p1.items.length - 1].id;
+  const shrunk = rows.filter(r => r.id !== cursorRowId);
+  const p2 = pageKeyset(shrunk, { cursor: p1.nextCursor, limit: 10 });
+  const expected = pageKeyset(rows, { cursor: p1.nextCursor, limit: 10 });
+  assert.deepStrictEqual(p2.items.map(r => r.id), expected.items.map(r => r.id));
+});
+
+// Filtered walks: filter first, then paginate the filtered order; the
+// cursor is bound to that filter scope, so reusing it under another
+// filter is rejected instead of returning nonsense pages.
+check('filtered walk is exact and cursor is bound to its filter scope', () => {
+  const filtered = sortRows(rows.filter(r => r.id % 2 === 0));
+  const seen = [];
+  let cursor = null;
+  do {
+    const page = pageKeyset(filtered, { cursor, limit: 6, scope: 'even-ids' });
+    seen.push(...page.items.map(r => r.id));
+    cursor = page.nextCursor;
+  } while (cursor);
+  assert.deepStrictEqual(seen, filtered.map(r => r.id));
+  const p1 = pageKeyset(filtered, { limit: 6, scope: 'even-ids' });
+  assert.throws(() => pageKeyset(rows, { cursor: p1.nextCursor, scope: 'all-ids' }),
+    e => e.code === 'INVALID_CURSOR');
+  assert.throws(() => pageKeyset(rows, { cursor: p1.nextCursor }),
+    e => e.code === 'INVALID_CURSOR');
+});
+
+// Negative control: if the ORDER BY tie-breaker direction disagrees with
+// the cursor predicate (id ASC in the sort, id DESC assumed by the
+// predicate), tied rows are skipped. Sort and predicate must match.
+check('mismatched tie-breaker direction breaks the walk (negative control)', () => {
+  const wrongOrder = [...rows].sort((a, b) => b.createdAt - a.createdAt || a.id - b.id);
+  const seen = [];
+  let cursor = null;
+  // Bounded walk: with mismatched directions the walk may cycle instead
+  // of terminating, which is itself the failure being demonstrated.
+  for (let pages = 0; pages < 20 && cursor !== undefined; pages++) {
+    const page = pageKeyset(wrongOrder, { cursor, limit: 7 });
+    seen.push(...page.items.map(r => r.id));
+    cursor = page.nextCursor;
+    if (!cursor) break;
+  }
+  const exactlyOnce = seen.length === 50 && new Set(seen).size === 50;
+  assert.ok(!exactlyOnce,
+    `expected broken walk, saw ${seen.length} rows / ${new Set(seen).size} unique`);
+});
+
+console.log(`\nPASS ${passed}/10 cursor pagination scenarios`);

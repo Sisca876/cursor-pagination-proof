@@ -5,5 +5,8 @@ ok - cursor at last row yields empty final page
 ok - tampered / garbage cursors are rejected, not silently restarted
 ok - limit is bounded (no unbounded page size)
 ok - hasMore/nextCursor agree on a partial last page
+ok - deleting the cursor row between pages skips nothing
+ok - filtered walk is exact and cursor is bound to its filter scope
+ok - mismatched tie-breaker direction breaks the walk (negative control)
 
-PASS 7/7 cursor pagination scenarios
+PASS 10/10 cursor pagination scenarios
